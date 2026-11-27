@@ -370,6 +370,7 @@ function commitSession(mins) {
   state.log[rid].count++;
   state.log[rid].minutes += mins;
   const r = state.reasons.find(x => x.id === rid) || {};
+  lastSessionReasonGood = !!r.good;
   const d = new Date(state.measuringStart), p = n => String(n).padStart(2, '0');
   lastSessionId = state.measuringId || newId();
   state.sessions.push({ id: lastSessionId, date: localDate(d), start: p(d.getHours()) + ':' + p(d.getMinutes()), min: mins, why: r.label || '', kind: r.tag || '', memo: state.measuringMemo || '', at: Date.now(), synced: false });
@@ -390,18 +391,30 @@ function wastePercent() {
 }
 
 // ===== 計測中セッションがあれば戻ってきたと判断 =====
-function checkReturn() {
+const FORGOT_MIN = 60; // これ以上は「戻り忘れ」とみなして時間を記録しない
+const IS_END = new URLSearchParams(location.search).has('end'); // MacroDroidがXを閉じたときに開くURL
+let lastSessionForgot = false;
+function checkReturn(trust) {
   if (state.measuringStart && state.measuringReasonId) {
     const elapsed = (Date.now() - state.measuringStart) / 60000;
-    lastSessionMinutes = Math.max(1, Math.round(elapsed));
+    lastSessionForgot = !trust && elapsed > FORGOT_MIN;
+    lastSessionMinutes = lastSessionForgot ? 0 : Math.max(1, Math.round(elapsed));
     commitSession(lastSessionMinutes);
   }
+}
+
+// 別タブで更新された可能性があるので、保存済みの状態を読み直す
+function reloadState() {
+  state = loadState();
+  state.sessions = state.sessions || [];
+  state.sync = state.sync || { url: '', key: '' };
 }
 
 // ページが再び見えたとき（Xから戻ってきたとき）
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
-    checkReturn();
+    reloadState();
+    checkReturn(false);
     render();
     flush(false);
   }
@@ -434,9 +447,10 @@ function renderQuestion() {
     // measuringReasonIdはcommit後nullになるので直前のものをlastSessionReasonIdで保持
     const isBad = lastSessionReasonGood === false;
     topBlock = `
-      <div class="last-session ${isBad ? 'bad' : ''}">
-        ⏱ さっきは <strong>${formatMin(lastSessionMinutes)}</strong> 使いました
-        ${isBad ? '。本当に必要だった？' : '。お疲れ様でした。'}
+      <div class="last-session ${isBad || lastSessionForgot ? 'bad' : ''}">
+        ${lastSessionForgot
+          ? '⏱ 戻り忘れかも。長すぎるので、時間は記録していません'
+          : `⏱ さっきは <strong>${formatMin(lastSessionMinutes)}</strong> 使いました${isBad ? '。本当に必要だった？' : '。お疲れ様でした。'}`}
       </div>
       <input class="memo" id="memo-after" placeholder="何を見てた？（任意）" value="${esc((state.sessions.find(x => x.id === lastSessionId) || {}).memo)}">`;
   } else if (isMeasuring) {
@@ -465,15 +479,14 @@ function renderQuestion() {
     <div class="reasons" id="reasons-list"></div>
     <div class="q-note">ひとつ選ぶと記録を開始してXへ飛びます</div>
     <div class="stats-link"><button id="btn-stats">統計を見る</button>　<button id="btn-sync-q">今すぐ同期</button></div>
-    <div class="version">v1.2.0</div>
+    <div class="version">v1.3.0</div>
   `;
 
   // 手動終了ボタン
   const stopBtn = div.querySelector('#btn-stop');
   if (stopBtn) {
     stopBtn.onclick = () => {
-      checkReturn();
-      lastSessionMinutes = lastSessionMinutes; // 維持
+      checkReturn(true);
       render();
     };
   }
@@ -495,7 +508,7 @@ function renderQuestion() {
     `;
     btn.onclick = () => {
       // 前のセッションが残っていたら先にコミット
-      if (state.measuringStart && state.measuringReasonId) checkReturn();
+      if (state.measuringStart && state.measuringReasonId) checkReturn(false);
       // 新しいセッション開始
       state.measuringReasonId = r.id;
       state.measuringStart = Date.now();
@@ -503,6 +516,7 @@ function renderQuestion() {
       state.measuringMemo = div.querySelector('#memo-before').value.trim();
       lastSessionReasonGood = r.good;
       lastSessionMinutes = null;
+      lastSessionForgot = false;
       saveState(state);
       // Xへ飛ぶ
       const a = document.createElement('a');
@@ -630,7 +644,8 @@ function renderSettingsModal() {
 // ===== BOOT =====
 let lastSessionReasonGood = null;
 // 起動時にも未コミットセッションがあれば処理
-checkReturn();
+checkReturn(IS_END);
+if (IS_END) history.replaceState(null, '', location.pathname);
 render();
 flush(false);
 window.addEventListener('online', () => flush(false));
